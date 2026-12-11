@@ -1,0 +1,46 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAgent
+metadata:
+  name: {{ include "objNames.vmAgent" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  image:
+    repository: {{ .Values.vmagent.image.repository }}
+    tag: {{ .Values.vmagent.image.tag }}
+  replicaCount: {{ .Values.vmagent.replicaCount | default 1 }}
+  {{- if .Values.priorityClassName }}
+  priorityClassName: {{ .Values.priorityClassName }}
+  {{- end }}
+  remoteWrite:
+    - url: {{ .Values.vmagent.remoteWrite.host }}
+      basicAuth:
+        username:
+          name: vmuser-vm-write-user-{{ .Values.general.clusterName }}
+          key: username
+        password:
+          name: vmuser-vm-write-user-{{ .Values.general.clusterName }}
+          key: password
+  selectAllByDefault: {{ .Values.vmagent.selectAllByDefault | default false }}
+  serviceScrapeNamespaceSelector: {}
+  serviceScrapeSelector:
+    matchLabels:
+      monitoring: enabled
+  podScrapeSelector:
+    matchLabels:
+      monitoring: enabled
+  nodeScrapeSelector:
+    matchLabels:
+      monitoring: enabled
+  probeNamespaceSelector: {}
+  probeSelector:
+    matchLabels:
+      monitoring: enabled
+  staticScrapeSelector:
+    matchLabels:
+      monitoring: enabled
+  externalLabels:
+    k8s_cluster: {{ .Values.general.clusterName }}
+
+  resources:
+    {{- toYaml .Values.vmagent.resources | nindent 4 }}

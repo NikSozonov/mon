@@ -1,0 +1,95 @@
+{{- if .Values.backups.vm.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vmbackup-groom
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+data:
+  groom.sh: |
+    #!/bin/sh
+    set -e
+
+    REPLICA_COUNT="{{ .Values.vmcluster.vmstorage.replicaCount }}"
+    S3_ENDPOINT="{{ .Values.backups.s3.ep }}"
+    REPLICA_INDEX=0
+    while [ $REPLICA_INDEX -lt $REPLICA_COUNT ]; do
+        echo "[$(date -u)] INFO: Removing backups for replica $REPLICA_INDEX ..."
+        S3_PATH="s3://{{ include "common.vmBackupPathLatest" . }}"
+        aws s3 rm $S3_PATH/ \
+            --endpoint-url=${S3_ENDPOINT} \
+            --recursive
+        REPLICA_INDEX=$((REPLICA_INDEX + 1))
+    done
+
+    VMAGENT_URL="{{ include "common.vmAgentMetricsPushURL" . }}"
+    JOB_NAME="vmbackup-groom"
+    INSTANCE="vmbackup-groom"
+    TIMESTAMP=$(date +%s)
+    CONTAINER_NAME="vmbackup-groom"
+    K8S="{{ .Values.general.clusterName }}"
+    NAMESPACE={{ .Values.general.ns }}
+    BUCKET={{ .Values.general.stackName }}-vm-backup
+    PREFIX_VL="{{ include "common.vlBackupShortPath" . }}/"
+    PREFIX_VM="{{ include "common.vmBackupShortPath" . }}/"
+
+    push_metrics() {
+        local vl_expiration=$1
+        local vm_expiration=$2
+        local vl_size=$3
+        local vm_size=$4
+        local pod_name="${HOSTNAME}"
+        local tmpfile=$(mktemp)
+        
+        cat > "$tmpfile" << EOF
+    vl_backup_expiration{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${vl_expiration} ${TIMESTAMP}
+    vm_backup_expiration{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${vm_expiration} ${TIMESTAMP}
+    vl_backup_total_size_bytes{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${vl_size} ${TIMESTAMP}
+    vm_backup_total_size_bytes{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${vm_size} ${TIMESTAMP}
+    EOF
+        
+        if curl -s -X POST \
+            --header "Content-Type: text/plain" \
+            --data-binary "@$tmpfile" \
+            --connect-timeout 10 \
+            --max-time 30 \
+            "$VMAGENT_URL" > /dev/null 2>&1; then
+            echo "[$(date -u)] INFO: Successfully pushed metrics"
+        else
+            local exit_code=$?
+            echo "[$(date -u)] WARNING: Failed to push metrics to $VMAGENT_URL (exit code: $exit_code)"
+            echo "[$(date -u)] DEBUG: Content of metrics file:"
+            cat "$tmpfile"
+        fi
+        
+        rm -f "$tmpfile"
+
+    }
+
+    get_days_by_prefix() {
+        local prefix=$1
+        echo "[$(date -u)] INFO: Getting expiration days of $BUCKET/$prefix ..." >&2
+        aws s3api get-bucket-lifecycle-configuration \
+          --endpoint-url=${S3_ENDPOINT} \
+          --bucket ${BUCKET} \
+          | jq -r ".Rules[] | select(.Filter.Prefix == \"$prefix\") | .Expiration.Days"
+    }
+
+    get_size() {
+        local prefix=$1
+        echo "[$(date -u)] INFO: Calculating size of $BUCKET/$prefix ..." >&2
+        aws s3 ls s3://$BUCKET/$prefix --recursive --summarize --endpoint-url $S3_ENDPOINT 2>/dev/null | \
+        grep "Total Size:" | \
+        awk '{print $3}'
+    }
+
+    days_vl=$(get_days_by_prefix $PREFIX_VL)
+    days_vm=$(get_days_by_prefix $PREFIX_VM)
+    size_vl=$(get_size $PREFIX_VL)
+    size_vm=$(get_size $PREFIX_VM)
+
+    echo "[$(date -u)] INFO: VL expiration days=$days_vl, VM expiration days=$days_vm, VL size=$size_vl, VM size=$size_vm"
+
+    push_metrics $days_vl $days_vm $size_vl $size_vm
+
+{{- end }}

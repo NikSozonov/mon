@@ -1,0 +1,50 @@
+{{- if .Values.ycMon.enabled }}
+apiVersion: iam.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: {{ include "objNames.cpYcScrape" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  deletionPolicy: Orphan
+  forProvider:
+    name: {{ include "objNames.cpYcScrape" . }}
+    folderId: {{ .Values.ycMon.folderId }}
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+---
+
+apiVersion: iam.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: FolderIAMMember
+metadata:
+  name: {{ include "objNames.cpYcScrape" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  deletionPolicy: Orphan
+  forProvider:
+    folderId: {{ .Values.ycMon.folderId }}
+    role: "monitoring.viewer"
+    serviceAccountRef:
+      name: {{ include "objNames.cpYcScrape" . }}
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+---
+
+apiVersion: iam.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: ServiceAccountAPIKey
+metadata:
+  name: {{ include "objNames.cpYcScrape" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  deletionPolicy: Orphan
+  forProvider:
+    serviceAccountIdRef:
+      name: {{ include "objNames.cpYcScrape" . }}
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+  writeConnectionSecretToRef:
+    name: {{ include "objNames.cpYcScrape" . }}
+    namespace: {{ .Values.general.ns }}
+{{- end }}

@@ -1,0 +1,98 @@
+{{- if .Values.users.readUsersKcIntegration.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth2-proxy-to-vmauth
+  labels:
+    app: oauth2-proxy-to-vmauth
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oauth2-proxy-to-vmauth
+  template:
+    metadata:
+      labels:
+        app: oauth2-proxy-to-vmauth
+      annotations:
+        checksum/config: {{ include (print .Template.BasePath "/oauth2-proxy/nginx-cm.yaml") . | sha256sum }}
+    spec:
+      containers:
+        - name: oauth2-proxy
+          image: {{ .Values.misc.oauth2Image }}
+          args:
+            - '--http-address=0.0.0.0:4180'
+            - '--upstream=http://127.0.0.1:8080'
+            - '--provider=keycloak-oidc'
+            - '--client-id={{ .Values.users.readUsersKcIntegration.sso.clientID }}'
+            - '--client-secret=unused'
+            - '--oidc-issuer-url={{ .Values.users.readUsersKcIntegration.sso.oidcIssuerUrl }}'
+            - '--scope=openid email profile'
+            - '--pass-user-headers=true'
+            - '--skip-jwt-bearer-tokens=true'
+            - '--cookie-secret={{ .Values.misc.oauth2CookieSecret }}'
+            - '--email-domain=*'
+            - '--silence-ping-logging=true'
+          ports:
+            - containerPort: 4180
+              name: proxy-port
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+        - name: nginx-filter
+          image: {{ .Values.misc.nginxImage }}
+          env:
+            {{- range .Values.users.readUsersKcIntegration.roles }}
+            - name: PASS_{{ .name | replace "-" "_" | upper }}
+              valueFrom:
+                secretKeyRef:
+                  name: vmuser-{{ .name }}
+                  key: password
+            {{- end }}
+          command: ["/bin/sh"]
+          args: ["/tmp/entrypoint.sh"]
+          ports:
+            - containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /tmp/entrypoint.sh
+              subPath: entrypoint.sh
+            - name: nginx-conf
+              mountPath: /etc/nginx/templates/nginx.conf.template
+              subPath: nginx.conf.template
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: oauth2-nginx-sidecar-conf
+            defaultMode: 0755
+{{- end }}

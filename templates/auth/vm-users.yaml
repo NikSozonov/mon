@@ -1,0 +1,210 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMUser
+metadata:
+  name: admin
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  username: admin
+  passwordRef:
+    name: {{ .Values.externalSecrets.secretName }}
+    key: {{ .Values.users.adminPassSecretRef }}
+  targetRefs:
+    # to sidecar with landing page
+    - static:
+        url: http://localhost:80/
+      paths: ["^/?$"]
+    - crd:
+        kind: VMAgent
+        name: {{ include "objNames.vmAgent" . }}
+        namespace: {{ .Values.general.ns }}
+      paths: 
+        - /vmagent/.*
+      drop_src_path_prefix_parts: 1
+{{- if .Values.vmalert.enabled }}
+    - crd:
+        kind: VMAlert
+        name: {{ include "objNames.vmAlert" . }}
+        namespace: {{ .Values.general.ns }}
+      paths: 
+        - /vmalert/.*
+      drop_src_path_prefix_parts: 1
+    - crd:
+        kind: VMAlertManager
+        name: {{ include "objNames.vmAlertMgr" . }}
+        namespace: {{ .Values.general.ns }}
+      paths: 
+        - /alertmanager/.*
+      drop_src_path_prefix_parts: 1
+{{- end }}
+{{- if .Values.vmcluster.enabled }}
+    - crd:
+        kind: VMCluster/vmselect
+        name: {{ include "objNames.vmCluster" . }}
+        namespace: {{ .Values.general.ns }}
+      paths: 
+        - /select/0/.*
+{{- end }}
+{{- if .Values.vlsingle.enabled }}
+    - crd:
+        kind: VLSingle
+        name: vl1-{{ include "objNames.vl" . }}
+        namespace: {{ .Values.general.ns }}
+      paths:
+        - /vl1/select/.*
+        - /vl1/insert/.*
+      drop_src_path_prefix_parts: 1
+{{- if .Values.vlsingle.ha }}
+    - crd:
+        kind: VLSingle
+        name: vl2-{{ include "objNames.vl" . }}
+        namespace: {{ .Values.general.ns }}
+      paths:
+        - /vl2/select/.*
+        - /vl2/insert/.*
+      drop_src_path_prefix_parts: 1
+{{- end }}
+{{- end }}
+{{- range .Values.users.writeUsers }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMUser
+metadata:
+  name: vm-write-user-{{ .name }}
+  labels:
+    {{- include "mon.labels" $ | nindent 4 }}
+spec:
+  username: vm-write-user-{{ .name }}
+  {{- if .fluentBitNS }}
+  managedMetadata:
+    annotations:
+      replicator.v1.mittwald.de/replicate-to: {{.fluentBitNS }}
+  {{- end }}
+  passwordRef:
+    name: {{ $.Values.externalSecrets.secretName }}
+    key: {{ .PasswordSecretRef }}
+  targetRefs:
+{{- if $.Values.vmcluster.enabled }}
+    - crd:
+        kind: VMCluster/vminsert
+        name: {{ include "objNames.vmCluster" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths: 
+        - /insert/0/prometheus/api/v1/write.*
+{{- end }}
+{{- if $.Values.vlsingle.enabled }}
+    - crd:
+        kind: VLSingle
+        name: vl1-{{ include "objNames.vl" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths: 
+        - /vl1/insert.*
+      drop_src_path_prefix_parts: 1
+{{- if $.Values.vlsingle.ha }}
+    - crd:
+        kind: VLSingle
+        name: vl2-{{ include "objNames.vl" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths: 
+        - /vl2/insert.*
+      drop_src_path_prefix_parts: 1
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.vmalert.enabled }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMUser
+metadata:
+  name: vm-alert
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  username: vm-alert
+  generatePassword: true
+  targetRefs:
+    - crd:
+        kind: VMCluster/vmselect
+        name: {{ include "objNames.vmCluster" . }}
+        namespace: {{ .Values.general.ns }}
+      paths:
+        - /select/0/prometheus/api/v1/.*
+    - crd:
+        kind: VMCluster/vminsert
+        name: {{ include "objNames.vmCluster" . }}
+        namespace: {{ .Values.general.ns }}
+      paths:
+        - /insert/0/prometheus/api/v1/write.*
+    - crd:
+        kind: VMAlertManager
+        name: {{ include "objNames.vmAlertMgr" . }}
+        namespace: {{ .Values.general.ns }}
+      paths:
+        - /api/v1/alerts.*
+        - /api/v2/alerts.*
+{{- end }}
+
+{{- if .Values.users.readUsersKcIntegration.enabled }}
+{{- range .Values.users.readUsersKcIntegration.roles }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMUser
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "mon.labels" $ | nindent 4 }}
+spec:
+  username: {{ .name }}
+  generatePassword: true
+  targetRefs:
+    {{- if .readMetrics.allowed }}
+    - crd:
+        kind: VMCluster/vmselect
+        name: {{ include "objNames.vmCluster" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths:
+        - /select/0/prometheus/api/v1/.*
+      {{- if .readMetrics.extra_filters }}
+      query_args:
+        - name: "extra_filters"
+          values: {{ .readMetrics.extra_filters | toJson }}
+      {{- end }}
+    {{- end }}
+    {{- if .readAlerts.allowed }}
+    - crd:
+        kind: VMAlertManager
+        name: {{ include "objNames.vmAlertMgr" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths:
+      - /api/v1/.*
+      - /api/v2/.*
+      - /-/healthy
+    - crd:
+        kind: VMAlert
+        name: {{ include "objNames.vmAlert" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths: 
+        - /api/v1/rules
+        - /api/v1/alerts
+    {{- end }}
+    {{- if .readLogs.allowed }}
+{{- if $.Values.vlsingle.enabled }}
+    - crd:
+        kind: VLSingle
+        name: vl1-{{ include "objNames.vl" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths: 
+        - /select/.*
+{{- if $.Values.vlsingle.ha }}
+    - crd:
+        kind: VLSingle
+        name: vl2-{{ include "objNames.vl" $ }}
+        namespace: {{ $.Values.general.ns }}
+      paths: 
+        - /select/.*
+{{- end }}
+{{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

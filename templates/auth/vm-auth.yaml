@@ -1,0 +1,50 @@
+{{- if .Values.vmauth.enabled -}}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAuth
+metadata:
+  name: {{ include "objNames.vmAuth" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  selectAllByDefault: true
+  ingress:
+    {{- with .Values.vmauth.ingress.annotations }}
+    annotations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    class_name: external
+    enabled: true
+    pathType: Prefix
+    tlsSecretName: {{ .Values.vmauth.ingress.tlsCert }}
+    tlsHosts:
+      - {{ .Values.vmauth.ingress.host }}
+  podMetadata:
+    annotations:
+      checksum/config: {{ include (print .Template.BasePath "/auth/vm-auth-landing-cm.yaml") . | sha256sum }}
+  image:
+    repository: {{ .Values.vmauth.image.repository }}
+    tag: {{ .Values.vmauth.image.tag }}
+  replicaCount: {{ .Values.vmauth.replicaCount }}
+  {{- if .Values.priorityClassName }}
+  priorityClassName: {{ .Values.priorityClassName }}
+  {{- end }}
+  {{- with .Values.vmauth.extraArgs }}
+  extraArgs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  resources:
+    {{- toYaml .Values.vmauth.resources | nindent 4 }}
+  containers:
+    - name: landing-page
+      image: {{ .Values.misc.nginxImage }}
+      ports:
+        - containerPort: 80
+          name: http-landing
+      volumeMounts:
+        - name: html-volume
+          mountPath: /usr/share/nginx/html
+  volumes:
+    - name: html-volume
+      configMap:
+        name: vmauth-landing-page
+{{- end }}

@@ -1,0 +1,25 @@
+{{- if .Values.pdb.enabled }}
+{{- $pdbs := list }}
+{{- if .Values.vmcluster.enabled }}
+{{- $pdbs = concat $pdbs (list "vmstorage" "vmselect" "vminsert") }}
+{{- end }}
+{{- if .Values.vlsingle.enabled }}
+{{- $pdbs = concat $pdbs (list "vlsingle") }}
+{{- end }}
+{{- range $i, $component := $pdbs }}
+{{- if $i }}
+---
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $component }}-{{ $.Values.general.stackName }}
+  labels:
+    {{- include "mon.labels" $ | nindent 4 }}
+spec:
+  minAvailable: {{ $.Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $component }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,65 @@
+{{- if .Values.users.readUsersKcIntegration.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oauth2-nginx-sidecar-conf
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+data:
+  entrypoint.sh: |
+    #!/bin/sh
+    {{- range .Values.users.readUsersKcIntegration.roles }}
+    export AUTH_{{ .name | replace "-" "_" | upper }}=$(echo -n "{{ .name }}:${PASS_{{ .name | replace "-" "_" | upper }}}" | base64 | tr -d '\n')
+    {{- end }}
+    
+    VARS_TO_SUBST=$(env | grep 'AUTH_' | awk -F= '{print "${"$1"}"}' | xargs | sed 's/ /,/g')
+    echo "Checking template file..."
+    ls -la /etc/nginx/templates/nginx.conf.template
+
+    echo "Substituting variables: $VARS_TO_SUBST"
+    envsubst "$VARS_TO_SUBST" < /etc/nginx/templates/nginx.conf.template > /etc/nginx/nginx.conf
+
+    echo "Final nginx config:"
+    cat /etc/nginx/nginx.conf
+    
+    echo "Starting nginx..."
+    exec nginx -g 'daemon off;'
+
+  nginx.conf.template: |
+    worker_processes 1;
+    events { worker_connections 1024; }
+    http {
+        include       mime.types;
+        default_type  application/octet-stream;
+        map $http_x_forwarded_groups $vm_role {
+            default "guest";
+            {{- range .Values.users.readUsersKcIntegration.roles }}
+            "~*(^|,| ){{ .role_match }}($|,)"  "{{ .name }}";
+            {{- end }}
+        }
+        map $vm_role $vm_auth_header {
+            {{- range .Values.users.readUsersKcIntegration.roles }}
+            "{{ .name }}"  "Basic ${AUTH_{{ .name | replace "-" "_" | upper }}}";
+            {{- end }}
+            default  "";
+        }
+        server {
+            listen 8080;
+
+            location /health {
+                access_log off;
+                return 200 "healthy\n";
+                add_header Content-Type text/plain;
+            }
+            
+            location / {
+                proxy_set_header Authorization $vm_auth_header;
+                proxy_pass {{ include "common.vmAuthPath" . }};
+                proxy_set_header X-VM-Role $vm_role;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            }
+        }
+    }
+{{- end }}

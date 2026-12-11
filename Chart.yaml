@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mon-vm-stack
+version: 1.0.0
+type: application
+description: "Production-ready Kubernetes monitoring and logging stack on VictoriaMetrics: VMAgent/VMAuth/VMCluster/VLogs, Keycloak-backed RBAC, S3 backups and restore, Telegram alerting, Yandex Cloud integration via Crossplane."
+appVersion: "1.0"

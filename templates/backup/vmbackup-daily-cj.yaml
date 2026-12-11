@@ -1,0 +1,47 @@
+{{- if .Values.backups.vm.enabled }}
+{{- range $i, $e := until (int .Values.vmcluster.vmstorage.replicaCount) }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vmbackup-daily-{{ $i }}
+  labels:
+    app: vmbackup-daily
+    replica: "{{ $i }}"
+    {{- include "mon.labels" $ | nindent 4 }}
+spec:
+  schedule: "0 {{ $.Values.backups.vm.startHour }} * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: vmbackup-daily
+            replica: "{{ $i }}"
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: vmbackup-daily-{{ $i }}
+              image: {{ $.Values.backups.vm.image }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "/scripts/backup.sh"]
+              env: 
+                {{- include "common.s3.envVars" $ | nindent 16 }}
+                - name: VM_REPLICA_INDEX
+                  value: "{{ $i }}"
+              resources: {{ $.Values.backups.vm.resources | toJson }}
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: vmbackup-daily
+                defaultMode: 0755
+{{- end }}
+{{- end }}

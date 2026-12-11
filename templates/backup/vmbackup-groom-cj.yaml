@@ -1,0 +1,41 @@
+{{- if .Values.backups.vm.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vmbackup-groom
+  labels:
+    app: vmbackup-groom
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  schedule: "0 {{ sub (.Values.backups.vm.startHour | int) 2 }} * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: vmbackup-groom
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: vmbackup-groom
+              image: {{ .Values.backups.vm.imageGroom }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "/scripts/groom.sh"]
+              env:
+                {{- include "common.s3.envVars" . | nindent 16 }}
+              resources: {{ .Values.backups.vm.resources | toJson }}
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: vmbackup-groom
+                defaultMode: 0755
+{{- end }}

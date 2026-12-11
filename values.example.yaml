@@ -1,0 +1,141 @@
+# Example values for a full production-like deployment.
+#
+# This file is committed to the repository as a reference template.
+# It is NOT a working config: all secrets/IDs are empty placeholders.
+# Copy it to values.local.yaml (gitignored) and fill in your own values:
+#   cp values.example.yaml values.local.yaml
+#
+# Secrets must come from an External Secrets ClusterSecretStore, see `externalSecrets`.
+
+general:
+  stackName: mon
+  # Used as the `k8s_cluster` label and in the agent write-user name.
+  clusterName: prod
+  ns: mon
+
+# Credentials pulled from an External Secrets ClusterSecretStore.
+externalSecrets:
+  secretName: vm-secrets
+  storeName: secret-store
+  secretID: ""                    # your secret-store secret ID
+  propertyNames:
+    - adminPass                   # admin password
+    - vmWritePass                 # write-user password
+    - tgMonBotTok                 # Telegram bot token
+
+# Users and RBAC.
+users:
+  adminPassSecretRef: adminPass
+  # Users allowed to write metrics/logs (vmagent / fluent-bit in remote clusters).
+  writeUsers:
+    - name: prod                  # should match general.clusterName
+      # Optional: replicate the generated credentials to this namespace
+      # (uses the mittwald kubernetes-replicator).
+      fluentBitNS: fluent-bit
+      PasswordSecretRef: vmWritePass
+  # Grafana access via Keycloak (oauth2-proxy + nginx group mapping).
+  readUsersKcIntegration:
+    enabled: true
+    sso:
+      clientID: grafana
+      oidcIssuerUrl: https://sso.example.com/realms/services
+    roles:
+      - name: vm-read-admin
+        role_match: "role:grafana:vm-read-admin"
+        readMetrics:
+          allowed: true
+        readAlerts:
+          allowed: true
+        readLogs:
+          allowed: true
+      - name: vm-read-prod
+        role_match: "role:grafana:vm-read-prod"
+        readMetrics:
+          allowed: true
+          extra_filters:
+            - "{k8s_cluster='prod'}"
+        readAlerts:
+          allowed: true
+        readLogs:
+          allowed: true
+
+# Metrics: VictoriaMetrics cluster.
+vmcluster:
+  enabled: true
+  imageTag: v1.140.0-cluster      # shared tag for vmstorage/vmselect/vminsert
+  retention: 30d
+  replicationFactor: 2
+  vmstorage:
+    replicaCount: 2
+    storage:
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 20Gi
+          storageClassName: yc-network-ssd
+  vmselect:
+    replicaCount: 2
+  vminsert:
+    replicaCount: 2
+
+# Logs: VictoriaLogs (1 or 2 replicas).
+vlsingle:
+  enabled: true
+  ha: true                        # false = single replica (vl1 only)
+  retention: 30d
+
+# Yandex Cloud monitoring scraping.
+ycMon:
+  enabled: true
+  folderId: ""                    # YC folder whose metrics to scrape
+  services:
+    - storage
+
+# S3 backups (VM + VL) and restore.
+backups:
+  s3:
+    folderId: ""                  # YC folder for the backup service account / bucket
+    jetProviderName: provider-jet-yc
+  vl:
+    enabled: true
+    expirationDays: 30
+    startHour: 0
+  vm:
+    enabled: true
+    expirationDays: 10
+    startHour: 2
+
+# Single ingress point for all UIs.
+vmauth:
+  enabled: true
+  ingress:
+    host: vm.example.com
+    tlsCert: root-shared-cert-tls
+
+# Alerting (vmalert + alertmanager) with Telegram receiver.
+vmalert:
+  enabled: true
+  defaultChatId: ""               # Telegram chat id
+  tgReceivers:
+    - name: prod-tg-receiver
+      label: prod                 # must match the k8s_cluster label value
+      botTokSecretKey: tgMonBotTok
+      chatID: ""
+
+# Blackbox HTTP probes (VMProbe against a blackbox-exporter).
+probes:
+  enabled: true
+  module: http_2xx
+  interval: 30s
+  proberUrl: bb-exporter.mon.svc.cluster.local:9115
+  targets:
+    - https://api.example.com/health
+
+# oauth2-proxy cookie encryption key (base64).
+# Generate with:  openssl rand -base64 32
+# Set via your secret store; do not hardcode.
+misc:
+  oauth2CookieSecret: ""

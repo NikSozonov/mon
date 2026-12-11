@@ -1,0 +1,75 @@
+{{- if .Values.backups.vm.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vmbackup-daily
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+data:
+  backup.sh: |
+    #!/bin/sh
+    set -euo pipefail
+
+    VMAGENT_URL="{{ include "common.vmAgentMetricsPushURL" . }}"
+    JOB_NAME="vmbackup-daily"
+    REPLICA_INDEX="${VM_REPLICA_INDEX:-0}"
+    INSTANCE="vmstorage-${REPLICA_INDEX}"
+    BCP_DATE=$(date +%Y%m%d)
+    TIMESTAMP=$(date +%s)
+    CONTAINER_NAME="vmbackup-daily"
+    S3_ENDPOINT="{{ .Values.backups.s3.ep }}"
+    S3_PATH_ORIG="s3://{{ include "common.vmBackupPathLatest" . }}"
+    S3_PATH_DST="s3://{{ include "common.vmBackupPath" . }}"
+    K8S="{{ .Values.general.clusterName }}"
+    NAMESPACE={{ .Values.general.ns }}
+
+    push_metrics() {
+        local status=$1
+        local error_type=$2
+        local duration=$3
+        local backup_size=$4
+        local pod_name="${HOSTNAME}"
+        local tmpfile=$(mktemp)
+        
+        cat > "$tmpfile" << EOF
+    vm_backup_last_status{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${status} ${TIMESTAMP}
+    vm_backup_last_error_type{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${error_type} ${TIMESTAMP}
+    vm_backup_last_duration_seconds{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${duration} ${TIMESTAMP}
+    vm_backup_last_run_timestamp{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${TIMESTAMP} ${TIMESTAMP}
+    vm_backup_last_size_bytes{instance="${INSTANCE}",job="${JOB_NAME}",namespace="${NAMESPACE}",pod="${pod_name}",k8s_cluster="${K8S}",container="${CONTAINER_NAME}"} ${backup_size} ${TIMESTAMP}
+    EOF
+        
+        wget -qO- --header="Content-Type: text/plain" --post-file="$tmpfile" "$VMAGENT_URL" > /dev/null 2>&1 || \
+            echo "[$(date -u)] WARNING: Failed to push metrics"
+        rm -f "$tmpfile"
+    }
+        
+
+    echo "[$(date -u)] Starting backup for ${INSTANCE}"
+    START_TIME=$(date +%s)
+    BACKUP_LOG=$(mktemp)
+
+    if /vmbackup-prod \
+        -origin=$S3_PATH_ORIG \
+        -dst=$S3_PATH_DST \
+        -customS3Endpoint=${S3_ENDPOINT} \
+        -maxBytesPerSecond="50MB" \
+        -concurrency="4" 2>&1 | tee "$BACKUP_LOG"; then
+        DURATION=$(( $(date +%s) - START_TIME ))
+        echo "[$(date -u)] ${INSTANCE} backup completed successfully"
+
+        BACKUP_SIZE=$(grep "backed up" "$BACKUP_LOG" | grep -o '[0-9]* bytes' | head -1 | grep -o '[0-9]*' || echo "0")
+        echo "[$(date -u)] Backup size: ${BACKUP_SIZE} bytes"
+        echo "[$(date -u)] Backup duration: ${DURATION} s"
+        echo "[$(date -u)] Backup log: $(grep 'backed up' "$BACKUP_LOG")"
+        push_metrics 1 0 $DURATION $BACKUP_SIZE
+        rm -f "$BACKUP_LOG"
+    else
+        DURATION=$(( $(date +%s) - START_TIME ))
+        echo "[$(date -u)] ${INSTANCE} backup FAILED"
+        push_metrics 0 1 $DURATION 0
+        rm -f "$BACKUP_LOG"
+        exit 1
+    fi
+
+{{- end }}

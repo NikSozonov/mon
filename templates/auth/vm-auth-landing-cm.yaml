@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vmauth-landing-page
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head><title>Monitoring Resources</title></head>
+    <body>
+      <h1>Available UIs</h1>
+      <ul>
+        <li><a href="/vmagent/">VictoriaMetrics Agent</a></li>
+{{- if .Values.vmalert.enabled }}
+        <li><a href="/alertmanager/">Alertmanager</a></li>
+        <li><a href="/vmalert/">VictoriaMetrics Alert</a></li>
+{{- end }}
+{{- if .Values.vlsingle.enabled }}
+        <li><a href="/vl1/select/vmui/">VictoriaLogs UI replica1</a></li>
+{{- if .Values.vlsingle.ha }}
+        <li><a href="/vl2/select/vmui/">VictoriaLogs UI replica2</a></li>
+{{- end }}
+{{- end }}
+{{- if .Values.vmcluster.enabled }}
+        <li><a href="/select/0/vmui/">VictoriaMetrics Cluster UI</a></li>
+{{- end }}
+      </ul>
+    </body>
+    </html>

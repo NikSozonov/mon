@@ -1,0 +1,168 @@
+{{- if or .Values.backups.vm.enabled .Values.backups.vm.restore.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vm-scripts
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+data:
+  backup-with-metrics.sh: |
+    #!/bin/sh
+    set -euo pipefail
+
+    # metrics functions #########################################################################################################
+    METRICS_FILE="/var/metrics/metrics.tmp"
+    METRICS_PROM="/var/metrics/metrics.prom"
+
+    init_metrics() {
+        cat << 'EOF' > "$METRICS_FILE"
+    # HELP vm_backup_hourly_last_run_timestamp Timestamp of last backup run
+    # TYPE vm_backup_hourly_last_run_timestamp gauge
+    # HELP vm_backup_hourly_last_duration_seconds Duration of last backup in seconds
+    # TYPE vm_backup_hourly_last_duration_seconds gauge
+    # HELP vm_backup_hourly_last_status Status of last backup (1=success, 0=failure)
+    # TYPE vm_backup_hourly_last_status gauge
+    # HELP vm_backup_hourly_last_error_type Error type (0=none, 1=health, 2=backup_failed)
+    # TYPE vm_backup_hourly_last_error_type gauge
+    # HELP vm_health_status vmcluster health status (1=up, 0=down)
+    # TYPE vm_health_status gauge
+    # HELP vm_backup_hourly_consecutive_failures Number of consecutive backup failures
+    # TYPE vm_backup_hourly_consecutive_failures gauge
+    # HELP vm_backup_hourly_last_size_bytes Size of backup
+    # TYPE vm_backup_hourly_last_size_bytes gauge
+    EOF
+    }
+
+    set_metric() {
+        local name=$1
+        local value=$2
+        echo "${name} ${value}" >> "$METRICS_FILE"
+    }
+
+    publish_metrics() {
+        mv "$METRICS_FILE" "$METRICS_PROM"
+    }
+
+    finish() {
+        local status=$1      # 1=success, 0=failure
+        local error_type=$2  # 0=none, 1=health, 2=backup_failed
+        local size=$3
+        
+        END_TIME=$(date +%s)
+        DURATION=$(( END_TIME - BACKUP_START_TIME ))
+        
+        set_metric "vm_backup_hourly_last_run_timestamp" "$END_TIME"
+        set_metric "vm_backup_hourly_last_duration_seconds" "$DURATION"
+        set_metric "vm_backup_hourly_last_status" "$status"
+        set_metric "vm_backup_hourly_last_error_type" "$error_type"
+        set_metric "vm_backup_hourly_last_size_bytes" "$size"
+        
+        if [ "$status" -eq 1 ]; then
+            CONSECUTIVE_FAILURES=0
+        else
+            CONSECUTIVE_FAILURES=$(( CONSECUTIVE_FAILURES + 1 ))
+        fi
+        set_metric "vm_backup_hourly_consecutive_failures" "$CONSECUTIVE_FAILURES"
+        
+        publish_metrics
+    }
+    ##########################################################################################################
+    
+    REPLICA_INDEX=$(echo "$HOSTNAME" | grep -oE '[0-9]+$')
+    DELAY=$((REPLICA_INDEX * $BACKUP_REPLICA_DELAY + 20))
+    echo "Replica number: ${REPLICA_INDEX}, delay: ${DELAY} seconds"
+    S3_PATH="s3://{{ include "common.vmBackupPathLatest" . }}"
+    S3_ENDPOINT="{{ .Values.backups.s3.ep }}"
+    STORAGE_DATA_PATH="{{ .Values.vmcluster.storageDataPath }}"
+    SNAPSHOT_CREATE_URL="http://localhost:8482/snapshot/create"
+    CONSECUTIVE_FAILURES=0
+    
+    echo "Waiting ${DELAY} seconds before starting backup..."
+    sleep $DELAY
+
+    init_metrics
+    HEALTH_CHECK_FAILED=true
+    for i in $(seq 1 30); do
+      if wget --timeout=2 -q -O- 0.0.0.0:8482/health 2>/dev/null | grep -q "OK"; then
+        echo "vmcluster is ready"
+        set_metric "vm_health_status" "1"
+        HEALTH_CHECK_FAILED=false
+        break
+      fi
+      echo "Waiting for vmcluster (attempt $i/30)..."
+      sleep 2
+    done
+    
+    if [ "$HEALTH_CHECK_FAILED" = true ]; then
+        echo "[$(date -u)] FATAL: vmcluster not available"
+        set_metric "vm_health_status" "0"
+        finish 0 1 0
+        exit 1
+    fi
+    
+    echo "Starting hourly backup for $HOSTNAME"
+    while true; do
+      echo "[$(date -u)] Creating hourly incremental backup..."
+      
+      BACKUP_START_TIME=$(date +%s)
+      BACKUP_LOG=$(mktemp)
+      
+      if /vmbackup-prod \
+        -storageDataPath=$STORAGE_DATA_PATH \
+        -snapshot.createURL=$SNAPSHOT_CREATE_URL \
+        -dst=$S3_PATH \
+        -customS3Endpoint=$S3_ENDPOINT \
+        -maxBytesPerSecond="50MB" \
+        -concurrency="4" 2>&1 | tee "$BACKUP_LOG"; then
+        
+        BACKUP_SIZE=$(grep "backed up" "$BACKUP_LOG" | grep -o '[0-9]* bytes' | head -1 | grep -o '[0-9]*' || echo "0")
+        rm -f "$BACKUP_LOG"
+        echo "[$(date -u)] Hourly backup completed successfully"
+        echo "[$(date -u)] Backup size: ${BACKUP_SIZE} bytes"
+        finish 1 0 ${BACKUP_SIZE}
+      else
+        EXIT_CODE=$?
+        echo "[$(date -u)] Hourly backup failed with exit code: $EXIT_CODE"
+        finish 0 2 0
+      fi
+      
+      sleep 3600
+    done
+
+  nginx.conf: |
+    server {
+        listen 8080;
+        
+        location /metrics {
+            alias /var/metrics/metrics.prom;
+            default_type text/plain;
+            access_log off;
+        }
+        
+        location /health {
+            access_log off;
+            return 200 'OK';
+        }
+    }
+
+  vmrestore.sh: |
+    STACK_NAME="{{ .Values.general.stackName }}"
+    S3_ENDPOINT="{{ .Values.backups.s3.ep }}"
+    BCP_DATE="{{ .Values.backups.vm.restore.date }}"
+    STORAGE_PATH="{{ .Values.vmcluster.storageDataPath }}"
+    REPLICA_INDEX=$(echo "$HOSTNAME" | grep -oE '[0-9]+$')
+
+    {{- if $.Values.backups.vm.restore.latestRestore }}
+    S3_PATH="s3://{{ include "common.vmBackupPathLatest" . }}"
+    {{- else }}
+    S3_PATH="s3://{{ include "common.vmBackupPath" . }}"
+    {{- end }}
+
+    echo "Starting restore from $S3_PATH"
+    /vmrestore-prod \
+      -src=$S3_PATH \
+      -storageDataPath="${STORAGE_PATH}" \
+      -customS3Endpoint="${S3_ENDPOINT}" \
+      -maxBytesPerSecond="50MB" \
+      -concurrency="4"
+{{- end }}

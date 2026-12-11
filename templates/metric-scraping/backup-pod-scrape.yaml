@@ -1,0 +1,46 @@
+{{- if .Values.backups.vl.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: backup-vl-scrape
+  namespace: {{ .Values.general.ns }}
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vlsingle
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 5m
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance]
+          targetLabel: instance
+          action: replace
+{{- end }}
+
+{{- if .Values.backups.vm.enabled }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: backup-vm-scrape
+  namespace: {{ .Values.general.ns }}
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vmstorage
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 5m
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_label_statefulset_kubernetes_io_pod_name]
+          targetLabel: instance
+          action: replace
+{{- end }}

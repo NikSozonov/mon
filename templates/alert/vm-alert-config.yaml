@@ -1,0 +1,62 @@
+{{- if .Values.vmalert.enabled -}}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlertmanagerConfig
+metadata:
+  name: telegram-config-{{ .Values.general.stackName }}
+  labels:
+    alertmanager: main
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  route:
+    receiver: 'default-receiver'
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+    group_by: ['alertname', 'severity', 'namespace']
+    routes:
+{{- range .Values.vmalert.tgReceivers }}
+      - matchers:
+          - k8s_cluster = {{ .label | quote }}
+        receiver: {{ .name | quote }}
+{{- end }}
+  receivers:
+    - name: 'default-receiver'
+      telegram_configs:
+        - bot_token:
+            name: {{ .Values.externalSecrets.secretName }}
+            key: {{ .Values.vmalert.defaultBotTokSecretKey }}
+          chat_id: {{ .Values.vmalert.defaultChatId }}
+          send_resolved: true
+{{- range .Values.vmalert.tgReceivers }}
+    - name: {{ .name | quote }}
+      telegram_configs:
+        - bot_token:
+            name: {{ $.Values.externalSecrets.secretName }}
+            key: {{ .botTokSecretKey | quote }}
+          chat_id: {{ .chatID }}
+          send_resolved: true
+          parse_mode: 'HTML'
+          message: |
+            {{ "{{" }} if eq .Status "firing" {{ "}}" }}🔥 <b>FIRING</b>{{ "{{" }} else {{ "}}" }}✅ <b>RESOLVED</b>{{ "{{" }} end {{ "}}" }}
+            <b>Alert:</b> {{ "{{" }} .CommonLabels.alertname {{ "}}" }}
+            <b>Severity:</b> {{ "{{" }} .CommonLabels.severity {{ "}}" }}
+            <b>Started at:</b> {{ "{{" }} (index .Alerts 0).StartsAt.Format "15:04:05 02.01.2006" {{ "}}" }}
+
+            {{ "{{" }} range .Alerts {{ "}}" }}
+            {{ "{{" }}- if .Labels.node {{ "}}" }}<b>Node:</b> <code>{{ "{{" }} .Labels.node {{ "}}" }}</code>
+            {{ "{{" }} end -{{ "}}" }}
+            {{ "{{" }}- if .Labels.instance {{ "}}" }}<b>Node:</b> <code>{{ "{{" }} .Labels.instance {{ "}}" }}</code>
+            {{ "{{" }} end -{{ "}}" }}
+            {{ "{{" }}- if .Labels.namespace {{ "}}" }}<b>NS:</b> <code>{{ "{{" }} .Labels.namespace {{ "}}" }}</code>
+            {{ "{{" }} end -{{ "}}" }}
+            {{ "{{" }}- if .Labels.pod {{ "}}" }}<b>Pod:</b> <code>{{ "{{" }} .Labels.pod {{ "}}" }}</code>
+            {{ "{{" }} end -{{ "}}" }}
+            {{ "{{" }}- if .Labels.container {{ "}}" }}<b>Container:</b> <code>{{ "{{" }} .Labels.container {{ "}}" }}</code>
+            {{ "{{" }} end -{{ "}}" }}
+            
+            <b>Description:</b> {{ "{{" }} .Annotations.description {{ "}}" }}
+            <b>Summary:</b> {{ "{{" }} .Annotations.summary {{ "}}" }}
+            ---
+            {{ "{{" }} end {{ "}}" }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,86 @@
+{{- if or .Values.backups.vl.enabled .Values.backups.vm.enabled }}
+# s3 buckets for backups
+apiVersion: iam.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: {{ include "objNames.cpS3Backups" . }}
+spec:
+  deletionPolicy: Delete
+  forProvider:
+    name: {{ include "objNames.cpS3Backups" . }}
+    folderId: {{ .Values.backups.s3.folderId }}
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+---
+
+apiVersion: iam.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: FolderIAMMember
+metadata:
+  name: {{ include "objNames.cpS3Backups" . }}
+spec:
+  deletionPolicy: Delete
+  forProvider:
+    folderId: {{ .Values.backups.s3.folderId }}
+    role: "storage.admin"
+    serviceAccountRef:
+      name: {{ include "objNames.cpS3Backups" . }}
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+---
+
+apiVersion: iam.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: ServiceAccountStaticAccessKey
+metadata:
+  name: {{ include "objNames.cpS3Backups" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  deletionPolicy: Delete
+  forProvider:
+    description: "Access key for VM backups bucket"
+    serviceAccountIdRef:
+      name: {{ include "objNames.cpS3Backups" . }}
+  writeConnectionSecretToRef:
+    name: {{ include "objNames.cpS3Backups" . }}
+    namespace: {{ .Values.general.ns }}
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+---
+
+apiVersion: storage.yandex-cloud.jet.crossplane.io/v1alpha1
+kind: Bucket
+metadata:
+  name: {{ include "objNames.cpS3Backups" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+  # annotations:
+  #   crossplane.io/external-name: mon-vm-backup
+spec:
+  deletionPolicy: Orphan
+  forProvider:
+    bucket: {{ .Values.general.stackName }}-vm-backup
+    acl: private
+    accessKeyRef:
+      name: {{ include "objNames.cpS3Backups" . }}
+    secretKeySecretRef:
+      name: {{ include "objNames.cpS3Backups" . }}
+      key: attribute.secret_key
+      namespace: {{ .Values.general.ns }}
+    lifecycleRule:
+      - enabled: true
+        id: delete-old-backups-vl
+        filter:
+          - prefix: {{ include "common.vlBackupShortPath" . }}/
+        expiration:
+          - days: {{ .Values.backups.vl.expirationDays }}
+      - enabled: true
+        id: delete-old-backups-vm
+        filter:
+          - prefix: {{ include "common.vmBackupShortPath" . }}/
+        expiration:
+          - days: {{ .Values.backups.vm.expirationDays }}
+  managementPolicies:
+    - '*'
+  providerConfigRef:
+    name: {{ .Values.backups.s3.jetProviderName }}
+{{- end }}

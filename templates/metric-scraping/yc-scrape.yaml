@@ -1,0 +1,24 @@
+{{- if .Values.ycMon.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMStaticScrape
+metadata:
+  name: yc-scrape
+  namespace: {{ .Values.general.ns }}
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  jobName: yc-scrape
+  targetEndpoints:
+    - targets: {{ toJson .Values.ycMon.apiHosts }}
+      scheme: https
+      path: {{ .Values.ycMon.path }}
+      interval: 3m
+      params:
+        folderId:
+          - {{ .Values.ycMon.folderId }}
+        service: {{ toJson .Values.ycMon.services }}
+      bearerTokenSecret:
+        name: {{ include "objNames.cpYcScrape" . }}
+        key: attribute.secret_key
+{{- end }}

@@ -1,0 +1,10 @@
+# Environment-specific overrides with real credentials/identifiers.
+# Never commit these to a public repository.
+values.soft-prod.yaml
+values.*.prod.yaml
+*.local.yaml
+
+# Local development artifacts
+.DS_Store
+*.tgz
+charts/

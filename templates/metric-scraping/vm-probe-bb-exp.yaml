@@ -1,0 +1,19 @@
+{{- if .Values.probes.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMProbe
+metadata:
+  name: blackbox-probe
+  namespace: {{ .Values.general.ns }}
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  jobName: blackbox
+  module: {{ .Values.probes.module }}
+  interval: {{ .Values.probes.interval }}
+  vmProberSpec:
+    url: {{ .Values.probes.proberUrl }}
+  targets:
+    staticConfig:
+      targets: {{ toJson .Values.probes.targets }}
+{{- end }}

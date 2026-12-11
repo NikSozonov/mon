@@ -1,0 +1,49 @@
+{{- if .Values.vmalert.enabled -}}
+{{- $secretName := "vmuser-vm-alert" -}}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlert
+metadata:
+  name: {{ include "objNames.vmAlert" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  image:
+    repository: {{ .Values.vmalert.imageAlert.repository }}
+    tag: {{ .Values.vmalert.imageAlert.tag }}
+  replicaCount: 1
+  {{- if .Values.priorityClassName }}
+  priorityClassName: {{ .Values.priorityClassName }}
+  {{- end }}
+  datasource:
+    url: "{{ include "common.vmAuthPath" . }}/select/0/prometheus"
+    basicAuth:
+      username:
+        name: {{ $secretName }}
+        key: username
+      password:
+        name: {{ $secretName }}
+        key: password
+  remoteWrite:
+    url: "{{ include "common.vmAuthPath" . }}/insert/0/prometheus"
+    basicAuth:
+      username:
+        name: {{ $secretName }}
+        key: username
+      password:
+        name: {{ $secretName }}
+        key: password
+  notifier:
+    url: "{{ include "common.vmAuthPath" . }}"
+    basicAuth:
+      username:
+        name: {{ $secretName }}
+        key: username
+      password:
+        name: {{ $secretName }}
+        key: password
+  evaluationInterval: "30s"
+  selectAllByDefault: false
+  ruleSelector:
+    matchLabels:
+      alerting: enabled
+{{- end }}

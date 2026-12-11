@@ -1,0 +1,87 @@
+# kubelet-metrics
+# cadvisor-metrics
+# node-exporter-metrics
+# kube-state-metrics
+
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMNodeScrape
+metadata:
+  name: kubelet-metrics
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  port: "10250"
+  scheme: https
+  tlsConfig:
+    insecureSkipVerify: true
+  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+  honorLabels: true
+  relabelConfigs:
+    - action: labelmap
+      regex: __meta_kubernetes_node_label_(.+)
+
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMNodeScrape
+metadata:
+  name: cadvisor-metrics
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  path: /metrics/cadvisor
+  port: "10250"
+  scheme: https
+  honorLabels: true
+  tlsConfig:
+    insecureSkipVerify: true
+  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+  relabelConfigs:
+    - action: labelmap
+      regex: __meta_kubernetes_node_label_(.+)
+
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMNodeScrape
+metadata:
+  name: node-exporter-metrics
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  port: "9100"
+  path: /metrics
+  scheme: http
+  honorLabels: true
+  relabelConfigs:
+    - action: labelmap
+      regex: __meta_kubernetes_node_label_(.+)
+  metricRelabelConfigs:
+    - action: drop
+      sourceLabels: [mountpoint]
+      regex: ^/(var/lib/kubelet/pods/|run/containerd/io\.containerd\.grpc\.v1\.cri/sandboxes/).*
+    - action: drop
+      sourceLabels: [fstype]
+      regex: ^(tmpfs|autofs|binfmt_misc|cgroup|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|sysfs|tracefs)$
+
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: kube-state-metrics
+  labels:
+    monitoring: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  honorLabels: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  endpoints:
+    - port: http
+      scrapeTimeout: 20s
+      metricRelabelConfigs:
+        - action: drop
+          sourceLabels: [__name__]
+          regex: ^kube_(endpoint|service|ingress|configmap|secret|networkpolicy|poddisruptionbudget)_.*

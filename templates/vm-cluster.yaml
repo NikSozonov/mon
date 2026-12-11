@@ -1,0 +1,156 @@
+{{- if .Values.vmcluster.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMCluster
+metadata:
+  name: {{ include "objNames.vmCluster" . }}
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  retentionPeriod: {{ .Values.vmcluster.retention | quote }}
+  replicationFactor: {{ .Values.vmcluster.replicationFactor }}
+  vmstorage:
+    image:
+      tag: {{ .Values.vmcluster.imageTag }}
+    storageDataPath: {{ .Values.vmcluster.storageDataPath }}
+    replicaCount: {{ .Values.vmcluster.vmstorage.replicaCount }}
+    {{- if .Values.priorityClassName }}
+    priorityClassName: {{ .Values.priorityClassName }}
+    {{- end }}
+    storage: {{ .Values.vmcluster.vmstorage.storage | toJson }}
+    podMetadata:
+      annotations:
+        checksum/config: {{ include (print .Template.BasePath "/backup/vm-scripts-cm.yaml") . | sha256sum }}
+      labels:
+        monitoring: enabled
+    resources: {{ .Values.vmcluster.vmstorage.resources | toJson }}
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchExpressions:
+            - key: "app.kubernetes.io/name"
+              operator: In
+              values: ["vmstorage"]
+          topologyKey: "kubernetes.io/hostname"
+    {{- if .Values.backups.vm.restore.enabled }}
+    initContainers:
+      - name: vmrestore
+        image: {{ .Values.backups.vm.restore.image }}
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "/scripts/vmrestore.sh"]
+        env:
+          {{- include "common.s3.envVars" . | nindent 10 }}
+        resources:
+          requests:
+            cpu: 1
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+          - mountPath: {{ .Values.vmcluster.storageDataPath }}
+            name: vmstorage-db
+          - mountPath: /scripts
+            name: vm-scripts
+            readOnly: true
+    {{- end }}
+    {{- if .Values.backups.vm.enabled }}
+    containers:
+      - name: vmbackup-hourly-metrics-nginx
+        image: {{ .Values.misc.nginxImage }}
+        volumeMounts:
+        - name: vm-scripts
+          mountPath: /etc/nginx/conf.d
+        - name: metrics
+          mountPath: /var/metrics
+        ports:
+        - name: metrics
+          containerPort: 8080
+          protocol: TCP
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 50m
+            memory: 32Mi
+      - name: vmbackup-hourly
+        image: {{ .Values.backups.vm.image }}
+        command: ["/bin/sh", "/scripts/backup-with-metrics.sh"]
+        env:
+          {{- include "common.s3.envVars" . | nindent 10 }}
+          - name: BACKUP_REPLICA_DELAY
+            value: {{ .Values.backups.vm.replicaDelay | quote }}
+        imagePullPolicy: IfNotPresent
+        resources: {{ .Values.backups.vm.resources | toJson }}
+        volumeMounts:
+          - mountPath: {{ .Values.vmcluster.storageDataPath }}
+            name: vmstorage-db
+          - mountPath: /scripts
+            name: vm-scripts
+            readOnly: true
+          - mountPath: /var/metrics
+            name: metrics
+    {{- end }}
+    {{- if or .Values.backups.vm.enabled .Values.backups.vm.restore.enabled }}
+    volumes:
+    - name: vm-scripts
+      configMap:
+        name: vm-scripts
+        defaultMode: 0755
+    - name: metrics
+      emptyDir: {}
+    {{- end }}
+  vmselect:
+    image:
+      tag: {{ .Values.vmcluster.imageTag }}
+    replicaCount: {{ .Values.vmcluster.vmselect.replicaCount }}
+    {{- if .Values.priorityClassName }}
+    priorityClassName: {{ .Values.priorityClassName }}
+    {{- end }}
+    cacheMountPath: {{ .Values.vmcluster.vmselect.cacheMountPath }}
+    storage: {{ .Values.vmcluster.vmselect.storage | toJson }}
+    resources: {{ .Values.vmcluster.vmselect.resources | toJson }}
+    extraArgs:
+      replicationFactor: {{ .Values.vmcluster.replicationFactor | quote }}
+      dedup.minScrapeInterval: {{ .Values.vmcluster.vmselect.dedupMinScrapeInterval | quote }}
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchExpressions:
+            - key: "app.kubernetes.io/name"
+              operator: In
+              values: ["vmselect"]
+          topologyKey: "kubernetes.io/hostname"
+  vminsert:
+    image:
+      tag: {{ .Values.vmcluster.imageTag }}
+    replicaCount: {{ .Values.vmcluster.vminsert.replicaCount }}
+    {{- if .Values.priorityClassName }}
+    priorityClassName: {{ .Values.priorityClassName }}
+    {{- end }}
+    resources: {{ .Values.vmcluster.vminsert.resources | toJson }}
+    extraArgs:
+      replicationFactor: {{ .Values.vmcluster.replicationFactor | quote }}
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchExpressions:
+            - key: "app.kubernetes.io/name"
+              operator: In
+              values: ["vminsert"]
+          topologyKey: "kubernetes.io/hostname"
+{{- end }}

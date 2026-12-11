@@ -1,0 +1,142 @@
+{{- if .Values.vlsingle.enabled -}}
+{{- $instances := list "vl1" -}}
+{{- if .Values.vlsingle.ha -}}
+{{- $instances = list "vl1" "vl2" -}}
+{{- end -}}
+{{- range $index, $instance := $instances }}
+{{- if $index }}
+---
+{{- end }}
+apiVersion: operator.victoriametrics.com/v1
+kind: VLSingle
+metadata:
+  name: {{ $instance }}-{{ include "objNames.vl" $ }}
+  labels:
+    {{- include "mon.labels" $ | nindent 4 }}
+spec:
+  image:
+    repository: {{ $.Values.vlsingle.image.repository }}
+    tag: {{ $.Values.vlsingle.image.tag }}
+  retentionPeriod: {{ $.Values.vlsingle.retention }}
+  {{- if $.Values.priorityClassName }}
+  priorityClassName: {{ $.Values.priorityClassName }}
+  {{- end }}
+  storage:
+    {{- toYaml $.Values.vlsingle.storage | nindent 4 }}
+  podMetadata:
+    labels:
+      monitoring: enabled
+    annotations:
+      checksum/config: {{ include (print $.Template.BasePath "/backup/vl-scripts-cm.yaml") $ | sha256sum }}
+  resources:
+    {{- toYaml $.Values.vlsingle.resources | nindent 4 }}
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+            - vlsingle
+        topologyKey: kubernetes.io/hostname
+
+  {{- if $.Values.backups.vl.restore.enabled }}
+  initContainers:
+    - name: vlrestore
+      image: {{ $.Values.backups.vl.image }}
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sh", "/scripts/vlrestore.sh"]
+      env:
+        {{- include "common.s3.envVars" $ | nindent 8 }}
+        - name: INSTANCE
+          value: {{ $instance }}
+      resources: {{ $.Values.backups.vl.resources | toJson }}
+      volumeMounts:
+        - mountPath: {{ $.Values.vlsingle.storageDataPath }}
+          name: data
+        - mountPath: /scripts
+          name: vl-scripts
+          readOnly: true
+  {{- end }}
+
+{{- if $.Values.backups.vl.enabled }}
+  containers:
+    - name: vlbackup-metrics-nginx
+      image: {{ $.Values.misc.nginxImage }}
+      volumeMounts:
+      - name: vl-scripts
+        mountPath: /etc/nginx/conf.d
+      - name: metrics
+        mountPath: /var/metrics
+      ports:
+      - name: metrics
+        containerPort: 8080
+        protocol: TCP
+      livenessProbe:
+        httpGet:
+          path: /health
+          port: 8080
+        initialDelaySeconds: 5
+        periodSeconds: 10
+      readinessProbe:
+        httpGet:
+          path: /health
+          port: 8080
+        initialDelaySeconds: 5
+        periodSeconds: 10
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 50m
+          memory: 32Mi
+    - name: vlbackup-daily
+      image: {{ $.Values.backups.vl.image }}
+      command: ["/bin/sh", "/scripts/entrypoint.sh"]
+      env:
+        {{- include "common.s3.envVars" $ | nindent 8 }}
+        - name: INSTANCE
+          value: {{ $instance }}
+      resources: {{ $.Values.backups.vl.resources | toJson }}
+      livenessProbe:
+        exec:
+          command:
+          - /bin/sh
+          - -c
+          - pgrep crond > /dev/null
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 5
+        failureThreshold: 3
+      readinessProbe:
+        exec:
+          command:
+          - /bin/sh
+          - -c
+          - pgrep crond > /dev/null
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 3
+      volumeMounts:
+        - mountPath: {{ $.Values.vlsingle.storageDataPath }}
+          name: data
+        - mountPath: /scripts
+          name: vl-scripts
+          readOnly: true
+        - mountPath: /var/metrics
+          name: metrics
+  {{- end }}
+  {{- if or $.Values.backups.vl.enabled $.Values.backups.vl.restore.enabled }}
+  volumes:
+  - name: vl-scripts
+    configMap:
+      name: vl-scripts
+      defaultMode: 0755
+  - name: metrics
+    emptyDir: {}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,15 @@
+{{- if .Values.users.readUsersKcIntegration.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth2-proxy-to-vmauth
+  labels:
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: oauth2-proxy-to-vmauth
+  ports:
+    - protocol: TCP
+      port: 4180
+      targetPort: proxy-port
+{{- end }}

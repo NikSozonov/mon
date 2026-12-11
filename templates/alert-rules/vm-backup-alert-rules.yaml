@@ -1,0 +1,12 @@
+{{- if .Values.vmalert.enabled -}}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: vm-backup-rules-{{ .Values.general.stackName }}
+  labels:
+    alerting: enabled
+    {{- include "mon.labels" . | nindent 4 }}
+spec:
+  groups:
+    {{- toYaml .Values.alertRulesVmBackup | nindent 4 }}
+{{- end }}

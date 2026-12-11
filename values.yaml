@@ -1,0 +1,237 @@
+general:
+  stackName: mon
+  # goes to label label k8s_cluster and agent write user
+  clusterName: ""
+  ns: mon
+
+externalSecrets:
+  secretName: vm-secrets
+  storeName: secret-store
+  secretID: ""
+  propertyNames:
+    - adminPass
+    - vmWritePass
+    - tgMonBotTok
+
+# used in vm-agent and vm-users templates
+users:
+  adminPassSecretRef: adminPass
+  writeUsers: []
+  readUsersKcIntegration:
+    enabled: false
+    sso:
+      clientID: grafana
+      oidcIssuerUrl: https://sso.example.com/realms/services
+    roles: []
+
+vmcluster:
+  enabled: false
+  # image tag shared by vmstorage/vmselect/vminsert
+  imageTag: v1.140.0-cluster
+  retention: 30d
+  replicationFactor: 2
+  storageDataPath: /vm-data
+  vmstorage:
+    replicaCount: 2
+    storage:
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 20Gi
+          storageClassName: yc-network-ssd
+    resources:
+      limits:
+        memory: 1500Mi
+      requests:
+        cpu: 250m
+        memory: 500Mi
+  vmselect:
+    replicaCount: 2
+    cacheMountPath: /select-cache
+    dedupMinScrapeInterval: 1ms
+    storage:
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 2Gi
+          storageClassName: yc-network-ssd
+    resources:
+      limits:
+        memory: 1Gi
+      requests:
+        cpu: 100m
+        memory: 500Mi
+  vminsert:
+    replicaCount: 2
+    resources:
+      limits:
+        memory: 500Mi
+      requests:
+        cpu: 150m
+        memory: 200Mi
+
+vlsingle:
+  enabled: false
+  image:
+    repository: victoriametrics/victoria-logs
+    tag: "v1.50.0"
+  retention: 30d
+  storage:
+    accessModes:
+      - ReadWriteOnce
+    resources:
+      requests:
+        storage: 50Gi
+    storageClassName: yc-network-ssd
+  storageDataPath: /victoria-logs-data
+  resources:
+    limits:
+      memory: 2Gi
+    requests:
+      cpu: 500m
+      memory: 1Gi
+
+ycMon:
+  enabled: false
+  folderId: ""
+  apiHosts: 
+    - monitoring.api.cloud.yandex.net:443
+  path: /monitoring/v2/prometheusMetrics
+  services:
+    - storage
+
+backups:
+  s3:
+    folderId: ""
+    jetProviderName: provider-jet-yc
+    ep: https://storage.yandexcloud.net
+    defaultRegion: ru-central1
+  vl:
+    enabled: false
+    expirationDays: 10
+    image: rclone/rclone:sha-45dc27e
+    # int 0 to 23
+    # for second replica chart adds 1 hour to this schedule
+    startHour: 0
+    resources:
+      limits:
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 128Mi
+    restore:
+    # if enabled restores only snapshot with given date
+    # if enabled & fullRestore restores all snapshots from S3
+      enabled: false
+      date: "20260604"
+      fullRestore: false
+  vm:
+    enabled: false
+    expirationDays: 10
+    image: victoriametrics/vmbackup:v1.140.0
+    imageGroom: amazon/aws-cli:2.35.5
+    # int 2 to 23
+    # for groom cj chart uses this value minus 2
+    startHour: 2
+
+    # delay between hourly backup in replicas, seconds
+    replicaDelay: 100
+    resources:
+      limits:
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 128Mi
+    restore:
+    # if enabled restores backup with given date
+    # if enabled & latestRestore restores backups from latest folder
+      enabled: false
+      latestRestore: false
+      date: "20260609"
+      image: victoriametrics/vmrestore:v1.140.0
+
+vmauth:
+  enabled: true
+  image:
+    repository: victoriametrics/vmauth
+    tag: "v1.135.0"
+  replicaCount: 1
+  resources:
+    limits:
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  ingress:
+    host: vm.example.com
+    tlsCert: root-shared-cert-tls
+
+vmagent:
+  image:
+    repository: victoriametrics/vmagent
+    tag: "v1.135.0"
+  replicaCount: 1
+  remoteWrite:
+    host: https://vm.example.com/insert/0/prometheus/api/v1/write
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+
+vmalert:
+  enabled: false
+  imageAlert:
+    repository: victoriametrics/vmalert
+    tag: "v1.142.0"
+  imageMGR:
+    repository: prom/alertmanager
+    tag: "v0.31.1"
+  defaultChatId: ""
+  defaultBotTokSecretKey: tgMonBotTok
+  tgReceivers:
+    - name: prod-tg-receiver
+      label: prod
+      botTokSecretKey: tgMonBotTok
+      chatID: ""
+
+misc:
+  nginxImage: nginx:stable-alpine3.23-perl
+  oauth2Image: quay.io/oauth2-proxy/oauth2-proxy:v7.14.2
+  # oauth2-proxy cookie encryption key (base64). Generate with:
+  #   openssl rand -base64 32
+  # Set via your secret store; do not hardcode.
+  oauth2CookieSecret: ""
+
+# Alert rule groups. Deployed only when vmalert.enabled is true.
+alertRules: []
+alertRulesVmBackup: []
+
+# HTTP probes via blackbox-exporter (VMProbe)
+probes:
+  enabled: false
+  module: http_2xx
+  interval: 30s
+  # URL of the blackbox-exporter service, e.g. bb-exporter.mon.svc.cluster.local:9115
+  proberUrl: ""
+  targets: []
+
+# Scheduling / availability.
+# priorityClassName references a PriorityClass that must already exist in the
+# cluster (e.g. "monitoring-high"). Empty = cluster default priority.
+priorityClassName: ""
+
+# PodDisruptionBudget: keeps at least minAvailable replicas of each tier
+# available during voluntary disruptions (node drains, rolling upgrades).
+# Set minAvailable below the replicaCount of the respective component.
+pdb:
+  enabled: true
+  minAvailable: 1
